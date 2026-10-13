@@ -20,6 +20,7 @@ import logging
 from datetime import datetime, timezone
 
 from flask import Flask, render_template, jsonify, request, session, redirect, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import db as dbmod          # engine-aware connection layer (db.py)
 import accounts as acctmod   # app-level accounts + business-unit permission control
@@ -30,6 +31,11 @@ log = logging.getLogger(__name__)
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("FLASK_SECRET", "dev-secret-change-me")
+# Zeabur terminates TLS and proxies to us over plain HTTP, setting X-Forwarded-Proto.
+# Without this, request.url_root (used to build the SSO redirect_uri) comes back
+# "http://..." even though the real request was https — Entra's equivalent of
+# Express's app.set("trust proxy", true).
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # When embedded inside OneView's iframe (aeon-oneview.zeabur.app), browsers
 # treat this app as a third-party site and block the session cookie unless
