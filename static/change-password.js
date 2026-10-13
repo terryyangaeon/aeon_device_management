@@ -53,8 +53,7 @@
             els.cpwCur.type = t; els.cpwNew.type = t; els.cpwNew2.type = t;
         });
         els.cpwCancel.addEventListener("click", close);
-        overlay.addEventListener("click", function (e) { if (e.target === overlay) close(); });
-        document.addEventListener("keydown", function (e) { if (!overlay.hidden && e.key === "Escape") close(); });
+        // Closes only via Cancel / Save — not on a backdrop click or Esc, so typed input isn't lost.
         els.cpwSave.addEventListener("click", submit);
         els.cpwNew2.addEventListener("keydown", function (e) { if (e.key === "Enter") submit(); });
     }
@@ -74,7 +73,7 @@
             .then(function (res) {
                 els.cpwSave.disabled = false;
                 if (res.ok) { msg("Password updated.", "ok"); setTimeout(close, 1100); }
-                else msg(res.j.message || "Could not change password.", "err");
+                else msg(res.j.message || res.j.error || "Could not change password.", "err");
             })
             .catch(function () { els.cpwSave.disabled = false; msg("Network error.", "err"); });
     }

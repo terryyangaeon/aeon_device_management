@@ -10,6 +10,9 @@ Env vars:
   BOOTSTRAP_ADMIN_PASSWORD  password for that seeded account — required for the seed to happen
   EMBEDDED_IN_IFRAME        set truthy when embedded in OneView's iframe — needed for the
                             session cookie (login, DB config) to survive third-party framing
+  SSO_TENANT_ID / SSO_CLIENT_ID / SSO_CLIENT_SECRET   Microsoft Entra ID sign-in (all three turn it on)
+  SSO_REDIRECT_URI          optional, default <host>/api/auth/sso/callback
+  PASSWORD_LOGIN            "0" to allow Microsoft sign-in only (needs SSO configured)
 """
 import json
 import os
@@ -18,8 +21,9 @@ from datetime import datetime, timezone
 
 from flask import Flask, render_template, jsonify, request, session, redirect, url_for
 
-import db as dbmod         # engine-aware connection layer (db.py)
-import accounts as acctmod  # app-level accounts + business-unit permission control
+import db as dbmod          # engine-aware connection layer (db.py)
+import accounts as acctmod   # app-level accounts + business-unit permission control
+import sso as ssomod         # Microsoft Entra ID sign-in (db.py)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -32,17 +36,45 @@ app.secret_key = os.environ.get("FLASK_SECRET", "dev-secret-change-me")
 # SameSite=None + Secure are set. Default OFF so local http://localhost dev
 # keeps working. Zeabur prod: set EMBEDDED_IN_IFRAME=1 in Variables.
 _iframe_flag = (os.environ.get("EMBEDDED_IN_IFRAME") or "").strip().lower()
-if _iframe_flag in ("1", "true", "yes", "on", "y", "t"):
+_IN_IFRAME = _iframe_flag in ("1", "true", "yes", "on", "y", "t")
+if _IN_IFRAME:
     app.config["SESSION_COOKIE_SAMESITE"] = "None"
     app.config["SESSION_COOKIE_SECURE"]   = True
-    log.info("Session cookies: SameSite=None; Secure (iframe-embed mode)")
+    log.info("Session cookies: SameSite=None; Secure; Partitioned (iframe-embed mode)")
 else:
     log.info(f"Session cookies: default SameSite=Lax (EMBEDDED_IN_IFRAME={_iframe_flag!r})")
 
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "admin")
 SYNC_TOKEN     = os.environ.get("SYNC_TOKEN", "")
+# Password sign-in can only be switched off once Microsoft sign-in works, so nobody is locked out.
+PASSWORD_LOGIN = os.environ.get("PASSWORD_LOGIN") != "0" or not ssomod.enabled()
+FRAME_ANCESTORS = "'self' https://aeon-oneview.zeabur.app http://localhost:8090 " + os.environ.get("FRAME_ANCESTORS", "")
 
 query = dbmod.query
+
+
+@app.after_request
+def _security_headers(resp):
+    # Allow OneView (and local OneView dev) to embed us; nobody else.
+    resp.headers["Content-Security-Policy"] = f"frame-ancestors {FRAME_ANCESTORS.strip()}"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    # Internal system — keep it out of search engines.
+    resp.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
+    # Flask has no native "Partitioned" cookie attribute (CHIPS); append it to our
+    # own session cookie so it still works when embedded under OneView's iframe
+    # with third-party cookies blocked. Harmless outside an iframe.
+    if _IN_IFRAME:
+        cookie_name = app.config.get("SESSION_COOKIE_NAME", "session")
+        new_values = []
+        for value in resp.headers.getlist("Set-Cookie"):
+            if value.startswith(cookie_name + "=") and "Partitioned" not in value:
+                value += "; Partitioned"
+            new_values.append(value)
+        if new_values:
+            del resp.headers["Set-Cookie"]
+            for value in new_values:
+                resp.headers.add("Set-Cookie", value)
+    return resp
 
 
 # ── Site derivation (must mirror device_management.js categoryToSite/simSite,
@@ -323,23 +355,106 @@ def api_health():
 
 # ── Accounts: sign-in, session, self-service password change ───────
 
+@app.route("/robots.txt")
+def robots_txt():
+    return "User-agent: *\nDisallow: /\n", 200, {"Content-Type": "text/plain"}
+
+
 @app.route("/login", methods=["GET"])
 def login_page():
     acctmod.ensure_schema()
+    ssomod.ensure_schema()
     if acctmod.current_user():
         return redirect(url_for("device_management"))
     return render_template("login.html")
 
 
+@app.route("/api/auth/options")
+def api_auth_options():
+    return jsonify({"sso": ssomod.enabled(), "password": PASSWORD_LOGIN})
+
+
 @app.route("/api/auth/login", methods=["POST"])
 def api_auth_login():
     acctmod.ensure_schema()
+    if not PASSWORD_LOGIN:
+        return jsonify({"ok": False, "message": "請使用 Microsoft 帳戶登入 · Please sign in with Microsoft."}), 403
     payload = request.get_json(silent=True) or {}
     user = acctmod.verify_login(payload.get("email"), payload.get("password"))
     if not user:
         return jsonify({"ok": False, "message": "Wrong email or password."}), 401
     acctmod.login_session(user)
     return jsonify({"ok": True, "user": user})
+
+
+def _safe_next(next_path):
+    next_path = str(next_path or "")
+    if next_path.startswith("//") or not next_path.startswith("/") or next_path.startswith("/login"):
+        return "/"
+    return next_path
+
+
+@app.route("/api/auth/sso/start")
+def api_auth_sso_start():
+    acctmod.ensure_schema()
+    ssomod.ensure_schema()
+    if not ssomod.enabled():
+        return redirect(url_for("login_page", sso_error="Microsoft sign-in is not configured."))
+    url = ssomod.start_url(request, _safe_next(request.args.get("next")), request.args.get("popup") == "1")
+    return redirect(url)
+
+
+def _popup_page(message):
+    import json as _json
+    payload = {"type": "devmgmt-sso"}
+    payload.update(message)
+    safe_json = _json.dumps(payload).replace("<", "\\u003c")
+    text = message.get("error") or "Signed in — you can close this window."
+    close_script = "" if message.get("error") else "window.close();"
+    html = f"""<!doctype html><meta charset="utf-8"><title>Signing in…</title><body style="font-family:sans-serif;padding:24px">
+<p>{text}</p>
+<script>try {{ window.opener.postMessage({safe_json}, location.origin); }} catch (e) {{}}
+{close_script}</script>"""
+    return html, 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}
+
+
+@app.route("/api/auth/sso/callback")
+def api_auth_sso_callback():
+    acctmod.ensure_schema()
+    popup = False
+    try:
+        result = ssomod.finish(request.args)
+        popup = result.get("popup", False)
+        row = acctmod.sso_account(result["email"], result.get("name"))
+        if not row:
+            raise ValueError(
+                f"{result['email']} 未獲授權使用本系統,請聯絡管理員。 · "
+                f"{result['email']} has no active account here — ask an admin to add you in Account Management."
+            )
+        if popup:
+            return _popup_page({"code": ssomod.handoff(row["email"])})
+        acctmod.login_session({"email": row["email"]})
+        return redirect(_safe_next(result.get("next")))
+    except Exception as e:
+        log.warning(f"SSO sign-in failed: {e}")
+        is_popup = popup or getattr(e, "popup", False)
+        if is_popup:
+            return _popup_page({"error": str(e)})
+        return redirect(url_for("login_page", sso_error=str(e)))
+
+
+@app.route("/api/auth/sso/redeem", methods=["POST"])
+def api_auth_sso_redeem():
+    acctmod.ensure_schema()
+    payload = request.get_json(silent=True) or {}
+    email = ssomod.redeem(payload.get("code"))
+    if not email:
+        return jsonify({"ok": False, "message": "Sign-in expired — please try again."}), 401
+    row = acctmod.get_account_raw(email)
+    if not row or not row["active"]:
+        return jsonify({"ok": False, "message": "Sign-in expired — please try again."}), 401
+    acctmod.login_session({"email": row["email"]})
+    return jsonify({"ok": True})
 
 
 @app.route("/api/auth/logout", methods=["POST"])
@@ -382,33 +497,73 @@ def api_accounts_list():
     return jsonify({"ok": True, "accounts": acctmod.list_accounts(), "sites": acctmod.list_business_units(active_only=True)})
 
 
+def _check_directory(email, payload):
+    """An SSO account must match an enabled user in the company directory
+    (Entra ID). Fills in the name from the directory when it was left blank."""
+    u = ssomod.directory_user(email)
+    if not u:
+        raise ssomod.DirectoryError(
+            f"{email} 不在公司目錄 (AD) 中,無法建立 SSO 帳戶。請檢查電郵是否正確,或改用 Email 類型。 · "
+            f"{email} was not found in the company directory (Entra ID / AD), so it can't sign in with the "
+            f"company account. Check the address, or use the Email account type.",
+            status=422, code="not_in_directory",
+        )
+    if not u["enabled"]:
+        raise ssomod.DirectoryError(
+            f"{email} 的公司帳戶已停用。 · The company account {email} is disabled in the directory.",
+            status=422, code="directory_disabled",
+        )
+    if not str(payload.get("name") or "").strip() and u["displayName"]:
+        payload["name"] = u["displayName"]
+
+
+def _fail_account(e):
+    status = getattr(e, "status", 400)
+    code = getattr(e, "code", None)
+    return jsonify({"ok": False, "message": str(e), "code": code}), status
+
+
 @app.route("/api/accounts", methods=["POST"])
 @acctmod.admin_required
 def api_accounts_create():
     payload = request.get_json(silent=True) or {}
+    account_type = payload.get("accountType")
     try:
+        if account_type == "sso" and ssomod.enabled():
+            _check_directory(str(payload.get("email") or "").strip().lower(), payload)
         user = acctmod.create_account(
             payload.get("email"), payload.get("name"), payload.get("password"),
             payload.get("role") or "user", payload.get("sites") or [],
+            account_type=account_type, allow_no_password=ssomod.enabled(),
         )
         return jsonify({"ok": True, "account": user})
-    except ValueError as e:
-        return jsonify({"ok": False, "message": str(e)}), 400
+    except (ValueError, ssomod.DirectoryError) as e:
+        return _fail_account(e)
 
 
 @app.route("/api/accounts/<email>", methods=["PUT"])
 @acctmod.admin_required
 def api_accounts_update(email):
     payload = request.get_json(silent=True) or {}
+    account_type = payload.get("accountType")
+    demoting = payload.get("role") != "admin" or payload.get("active") is False
+    cur = acctmod.get_account_raw(email)
+    cur_user = acctmod.row_to_user(cur) if cur else None
+    if cur_user and cur_user["role"] == "admin" and cur_user["active"] and demoting and acctmod.count_active_admins(email) == 0:
+        return jsonify({"ok": False, "message": "At least one active admin account is required."}), 400
     try:
+        # Checked when an account becomes SSO (new type, or it had a password until now).
+        if account_type == "sso" and ssomod.enabled() and cur_user and cur_user["accountType"] != "sso":
+            _check_directory(str(email).strip().lower(), payload)
         user = acctmod.update_account(
             email, payload.get("name"), payload.get("role") or "user",
             payload.get("active", True), payload.get("sites") or [],
             password=payload.get("password") or None,
+            account_type=account_type, allow_no_password=ssomod.enabled(),
         )
         return jsonify({"ok": True, "account": user})
-    except ValueError as e:
-        return jsonify({"ok": False, "message": str(e)}), 400
+    except (ValueError, ssomod.DirectoryError) as e:
+        return _fail_account(e)
 
 
 @app.route("/api/accounts/<email>", methods=["DELETE"])
@@ -417,6 +572,10 @@ def api_accounts_delete(email):
     me = acctmod.current_user()
     if str(email).strip().lower() == me["email"]:
         return jsonify({"ok": False, "message": "You can't delete your own account."}), 400
+    cur = acctmod.get_account_raw(email)
+    cur_user = acctmod.row_to_user(cur) if cur else None
+    if cur_user and cur_user["role"] == "admin" and cur_user["active"] and acctmod.count_active_admins(email) == 0:
+        return jsonify({"ok": False, "message": "At least one active admin account is required."}), 400
     acctmod.delete_account(email)
     return jsonify({"ok": True})
 

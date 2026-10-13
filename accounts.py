@@ -13,6 +13,11 @@ import db as dbmod
 
 query = dbmod.query
 
+# Accounts created for Microsoft (SSO) sign-in carry this placeholder instead of
+# a real password hash — it can never match a real bcrypt/pbkdf2 hash check, so
+# password sign-in and self-service password change both refuse these accounts.
+NO_PASSWORD = "!sso-only"
+
 # Seeded once on first run — the same 8 codes device_management.js's pills
 # already derive from laptops.category / sim_cards.contract_site. Business
 # units are now a real table (managed from Configuration → Business Unit),
@@ -95,15 +100,22 @@ def _bootstrap_admin():
 
 # ── Row helpers ──────────────────────────────────────────────────────
 
-def _row_to_user(row, sites=None):
+def has_password(row):
+    return row["pass_hash"] != NO_PASSWORD
+
+
+def row_to_user(row, sites=None):
     if not row:
         return None
+    hp = has_password(row)
     return {
         "email": row["email"],
         "name": row["name"],
         "role": row["role"],
         "active": row["active"],
         "sites": sites if sites is not None else get_account_sites(row["email"]),
+        "hasPassword": hp,
+        "accountType": "email" if hp else "sso",
     }
 
 
@@ -118,53 +130,109 @@ def get_account_sites(email):
 
 def list_accounts():
     rows = query("SELECT * FROM accounts ORDER BY role, email")
-    return [_row_to_user(r) for r in rows]
+    return [row_to_user(r) for r in rows]
 
 
 def verify_login(email, password):
     row = get_account_raw(email)
-    if not row or not row["active"]:
+    if not row or not row["active"] or not has_password(row):
         return None
     if not check_password_hash(row["pass_hash"], password or ""):
         return None
-    return _row_to_user(row)
+    return row_to_user(row)
 
 
-def create_account(email, name, password, role, sites):
+def _norm_type(account_type, password):
+    """No explicit type: a password makes it 'email', none makes it 'sso'."""
+    if account_type in ("sso", "email"):
+        return account_type
+    return "email" if password else "sso"
+
+
+def _require_sso_allowed(allow_no_password):
+    if not allow_no_password:
+        raise ValueError("Company-account (SSO) sign-in is not configured on this server — choose Email.")
+
+
+def create_account(email, name, password, role, sites, account_type=None, allow_no_password=False):
     email = str(email).strip().lower()
     if not email or "@" not in email:
         raise ValueError("A valid email is required.")
-    if not password or len(password) < 6:
-        raise ValueError("Password must be at least 6 characters.")
     if role not in ("admin", "user"):
         raise ValueError("Role must be 'admin' or 'user'.")
     if get_account_raw(email):
         raise ValueError("An account with this email already exists.")
+    acct_type = _norm_type(account_type, password)
+    if acct_type == "sso":
+        _require_sso_allowed(allow_no_password)
+        pass_hash = NO_PASSWORD
+    else:
+        if not password or len(password) < 6:
+            raise ValueError("Password must be at least 6 characters.")
+        pass_hash = generate_password_hash(password)
     query(
         "INSERT INTO accounts (email, name, pass_hash, role, active) VALUES (%s,%s,%s,%s,TRUE)",
-        (email, (name or "").strip() or None, generate_password_hash(password), role),
+        (email, (name or "").strip() or None, pass_hash, role),
     )
     _set_sites(email, sites)
-    return _row_to_user(get_account_raw(email))
+    return row_to_user(get_account_raw(email))
 
 
-def update_account(email, name, role, active, sites, password=None):
+def update_account(email, name, role, active, sites, password=None, account_type=None, allow_no_password=False):
     email = str(email).strip().lower()
     cur = get_account_raw(email)
     if not cur:
         raise ValueError("Account not found.")
     if role not in ("admin", "user"):
         raise ValueError("Role must be 'admin' or 'user'.")
-    if password:
+
+    new_hash = None   # None = keep the current password / type
+    if account_type == "sso":
+        if has_password(cur):
+            _require_sso_allowed(allow_no_password)
+            new_hash = NO_PASSWORD
+        # else: already sso, nothing to change
+    elif password:
         if len(password) < 6:
             raise ValueError("New password must be at least 6 characters.")
+        new_hash = generate_password_hash(password)
+    elif account_type == "email" and not has_password(cur):
+        raise ValueError("Set a password to change this account to email sign-in.")
+
+    if new_hash is not None:
         query("UPDATE accounts SET name=%s, role=%s, active=%s, pass_hash=%s WHERE email=%s",
-              ((name or "").strip() or None, role, bool(active), generate_password_hash(password), email))
+              ((name or "").strip() or None, role, bool(active), new_hash, email))
     else:
         query("UPDATE accounts SET name=%s, role=%s, active=%s WHERE email=%s",
               ((name or "").strip() or None, role, bool(active), email))
     _set_sites(email, sites)
-    return _row_to_user(get_account_raw(email))
+    return row_to_user(get_account_raw(email))
+
+
+def count_active_admins(except_email=None):
+    row = query(
+        "SELECT COUNT(*) AS c FROM accounts WHERE role='admin' AND active AND email <> %s",
+        (str(except_email or "").strip().lower(),), fetchone=True,
+    )
+    return row["c"]
+
+
+def sso_account(email, name):
+    """Active, SSO-type account for a Microsoft sign-in. Fills in the name from
+    Entra if it was left blank. Raises if the email belongs to an Email-type
+    account (those sign in with a password only)."""
+    row = get_account_raw(email)
+    if not row or not row["active"]:
+        return None
+    if has_password(row):
+        raise ValueError(
+            f"{row['email']} 是電郵帳戶,請使用電郵及密碼登入。 · "
+            f"{row['email']} is an Email account — sign in with email & password."
+        )
+    if not row["name"] and name:
+        query("UPDATE accounts SET name=%s WHERE email=%s", (str(name)[:200], row["email"]))
+        row = get_account_raw(row["email"])
+    return row
 
 
 def _set_sites(email, sites):
@@ -218,6 +286,8 @@ def set_own_password(email, current_password, new_password):
     row = get_account_raw(email)
     if not row:
         raise ValueError("Account not found.")
+    if not has_password(row):
+        raise ValueError("This account signs in with Microsoft and has no password here.")
     if not check_password_hash(row["pass_hash"], current_password or ""):
         raise ValueError("Current password is incorrect.")
     if not new_password or len(new_password) < 6:
@@ -242,7 +312,7 @@ def current_user():
     row = get_account_raw(email)
     if not row or not row["active"]:
         return None
-    return _row_to_user(row)
+    return row_to_user(row)
 
 
 def login_required(view):

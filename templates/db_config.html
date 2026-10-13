@@ -384,7 +384,8 @@
     }
     function closeBuModal() { document.getElementById("buModal").hidden = true; editingCode = null; }
     document.getElementById("buCancel").addEventListener("click", closeBuModal);
-    document.getElementById("buModal").addEventListener("click", (e) => { if (e.target.id === "buModal") closeBuModal(); });
+    // Closes only via Cancel / Save — not on a backdrop click, so a text selection
+    // dragged outside the dialog doesn't lose the typed input.
 
     document.getElementById("buSave").addEventListener("click", async () => {
       const name = document.getElementById("buName").value.trim();
