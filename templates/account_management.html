@@ -10,6 +10,9 @@
   html, body { height: auto; overflow: auto; }
   .wrap { max-width: 1100px; margin: 0 auto; padding: 24px 32px 60px; }
   .head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; flex-wrap: wrap; }
+  .head-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .search-box { width: 240px !important; padding: 9px 12px; border: 1px solid #d6d3d1; border-radius: 8px; font: inherit; font-size: 13px; background: #fff; box-sizing: border-box; }
+  .search-box:focus { outline: none; border-color: #90207a; box-shadow: 0 0 0 2px rgba(144,32,122,.14); }
   .pagetitle { font-size: 20px; font-weight: 800; color: #90207a; margin: 0; }
   .btn { padding: 9px 16px; border: 1px solid transparent; border-radius: 8px; font-weight: 600; cursor: pointer; font: inherit; }
   .btn.primary { background: #FFCC00; color: #1c1917; } .btn.primary:hover { background: #f0c000; }
@@ -17,7 +20,17 @@
   .btn.danger { background: #fff; border-color: #fecaca; color: #b91c1c; } .btn.danger:hover { background: #fef2f2; }
   .tablewrap { overflow-x: auto; background: #fff; border: 1px solid #e7e5e4; border-radius: 12px; }
   table { width: 100%; border-collapse: collapse; }
-  thead th { background: #1e3a5f; color: #fff; text-align: left; padding: 12px 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  thead tr.hdr-row th { background: #1e3a5f; color: #fff; text-align: left; padding: 12px 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; white-space: nowrap; }
+  thead tr.hdr-row th.sortable { cursor: pointer; user-select: none; }
+  thead tr.hdr-row th.sortable:hover { background: #264873; }
+  thead tr.hdr-row th .sort-ind { display: inline-block; margin-left: 5px; font-size: 10px; color: #FFCC00; min-width: 10px; }
+  thead tr.filter-row th { background: #f8fafc; padding: 8px 10px; border-bottom: 1px solid #e7e5e4; font-weight: 400; text-transform: none; letter-spacing: 0; }
+  thead tr.filter-row input, thead tr.filter-row select { width: 100%; height: 30px; padding: 4px 8px; border: 1px solid #d6d3d1; border-radius: 6px; font: inherit; font-size: 12px; background: #fff; color: #1c1917; box-sizing: border-box; }
+  thead tr.filter-row input:focus, thead tr.filter-row select:focus { outline: none; border-color: #90207a; }
+  .filter-clear { height: 30px; padding: 0 12px; border: 1px solid #d6d3d1; border-radius: 6px; background: #fff; color: #44403c; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+  .filter-clear:hover:not(:disabled) { background: #fafaf9; border-color: #90207a; color: #90207a; }
+  .filter-clear:disabled { opacity: .45; cursor: not-allowed; }
+  .empty-row td { text-align: center; color: #78716c; padding: 28px 14px; font-size: 13px; }
   tbody td { padding: 12px 14px; border-bottom: 1px solid #f0eee6; font-size: 13px; vertical-align: middle; }
   tbody tr:last-child td { border-bottom: 0; }
   .role-badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; background: #dcfce7; color: #14532d; }
@@ -96,11 +109,55 @@
   <div class="wrap">
     <div class="head-row">
       <h1 class="pagetitle">帳戶管理 Account Management</h1>
-      <button class="btn primary" id="addUserBtn">+ Add User</button>
+      <div class="head-actions">
+        <input type="text" class="search-box" id="searchBox" placeholder="Search name or email…" aria-label="Search name or email">
+        <button class="btn primary" id="addUserBtn">+ Add User</button>
+      </div>
     </div>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Email</th><th>Name</th><th>Type</th><th>Role</th><th>Sites</th><th>Status</th><th style="text-align:right;">Actions</th></tr></thead>
+        <thead>
+          <tr class="hdr-row">
+            <th class="sortable" data-sort="email">Email<span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="name">Name<span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="accountType">Type<span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="role">Role<span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="sites">Sites<span class="sort-ind"></span></th>
+            <th class="sortable" data-sort="active">Status<span class="sort-ind"></span></th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+          <tr class="filter-row">
+            <th><input type="text" id="fEmail" placeholder="Filter email…" aria-label="Filter email"></th>
+            <th><input type="text" id="fName" placeholder="Filter name…" aria-label="Filter name"></th>
+            <th>
+              <select id="fType" aria-label="Filter type">
+                <option value="">All</option>
+                <option value="sso">SSO</option>
+                <option value="email">Email</option>
+              </select>
+            </th>
+            <th>
+              <select id="fRole" aria-label="Filter role">
+                <option value="">All</option>
+                <option value="admin">Admin</option>
+                <option value="user">User</option>
+              </select>
+            </th>
+            <th>
+              <select id="fSite" aria-label="Filter sites">
+                <option value="">All</option>
+              </select>
+            </th>
+            <th>
+              <select id="fStatus" aria-label="Filter status">
+                <option value="">All</option>
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+              </select>
+            </th>
+            <th style="text-align:right;"><button type="button" class="filter-clear" id="clearFiltersBtn" disabled>Clear</button></th>
+          </tr>
+        </thead>
         <tbody id="userRows"></tbody>
       </table>
     </div>
@@ -166,14 +223,90 @@
     function showMessage(title, text) { $("#msgTitle").textContent = title; $("#msgText").textContent = text; $("#msgModal").hidden = false; $("#msgOk").focus(); }
     $("#msgOk").addEventListener("click", function () { $("#msgModal").hidden = true; });
 
+    var sortKey = "email", sortDir = "asc";
+
+    function userSitesText(u) {
+      if (u.role === "admin") return "All (Admin)";
+      var siteNames = (u.sites || []).map(function (code) {
+        var s = sites.filter(function (x) { return x.code === code; })[0];
+        return s ? s.code : code;
+      });
+      return siteNames.length ? siteNames.join(", ") : "— none granted —";
+    }
+
+    function populateSiteFilter() {
+      var sel = $("#fSite");
+      var cur = sel.value;
+      var codes = [];
+      sites.forEach(function (s) { if (codes.indexOf(s.code) < 0) codes.push(s.code); });
+      users.forEach(function (u) { (u.sites || []).forEach(function (c) { if (codes.indexOf(c) < 0) codes.push(c); }); });
+      var opts = ['<option value="">All</option>', '<option value="__admin__">All (Admin)</option>'];
+      codes.forEach(function (code) { opts.push('<option value="' + esc(code) + '">' + esc(code) + '</option>'); });
+      sel.innerHTML = opts.join("");
+      sel.value = cur;
+    }
+
+    function updateSortIndicators() {
+      Array.prototype.forEach.call(document.querySelectorAll("thead tr.hdr-row th.sortable"), function (th) {
+        var ind = th.querySelector(".sort-ind");
+        if (!ind) return;
+        if (th.getAttribute("data-sort") === sortKey) ind.textContent = sortDir === "asc" ? "▲" : "▼";
+        else ind.textContent = "";
+      });
+    }
+
     function renderRows() {
+      var q = ($("#searchBox").value || "").trim().toLowerCase();
+      var fe = ($("#fEmail").value || "").trim().toLowerCase();
+      var fn = ($("#fName").value || "").trim().toLowerCase();
+      var ft = $("#fType").value;
+      var fr = $("#fRole").value;
+      var fs = $("#fSite").value;
+      var fst = $("#fStatus").value;
+
+      var hasFilter = !!(q || fe || fn || ft || fr || fs || fst);
+      $("#clearFiltersBtn").disabled = !hasFilter;
+
+      var list = users.filter(function (u) {
+        var email = (u.email || "").toLowerCase();
+        var name = (u.name || "").toLowerCase();
+        if (q && email.indexOf(q) < 0 && name.indexOf(q) < 0) return false;
+        if (fe && email.indexOf(fe) < 0) return false;
+        if (fn && name.indexOf(fn) < 0) return false;
+        if (ft && (u.accountType || "email") !== ft) return false;
+        if (fr && u.role !== fr) return false;
+        if (fs) {
+          if (fs === "__admin__") { if (u.role !== "admin") return false; }
+          else if (u.role !== "admin" && (u.sites || []).indexOf(fs) < 0) return false;
+        }
+        if (fst === "active" && !u.active) return false;
+        if (fst === "inactive" && u.active) return false;
+        return true;
+      });
+
+      list.sort(function (a, b) {
+        var av, bv;
+        if (sortKey === "email") { av = (a.email || "").toLowerCase(); bv = (b.email || "").toLowerCase(); }
+        else if (sortKey === "name") { av = (a.name || "").toLowerCase(); bv = (b.name || "").toLowerCase(); }
+        else if (sortKey === "accountType") { av = a.accountType || "email"; bv = b.accountType || "email"; }
+        else if (sortKey === "role") { av = a.role || ""; bv = b.role || ""; }
+        else if (sortKey === "sites") { av = userSitesText(a).toLowerCase(); bv = userSitesText(b).toLowerCase(); }
+        else if (sortKey === "active") { av = a.active ? 1 : 0; bv = b.active ? 1 : 0; }
+        else { av = ""; bv = ""; }
+        if (av < bv) return sortDir === "asc" ? -1 : 1;
+        if (av > bv) return sortDir === "asc" ? 1 : -1;
+        return 0;
+      });
+
+      updateSortIndicators();
+
       var body = $("#userRows");
-      body.innerHTML = users.map(function (u) {
-        var siteNames = (u.sites || []).map(function (code) {
-          var s = sites.filter(function (x) { return x.code === code; })[0];
-          return s ? s.code : code;
-        });
-        var sitesTxt = u.role === "admin" ? "All (Admin)" : (siteNames.length ? siteNames.join(", ") : "— none granted —");
+      if (!list.length) {
+        body.innerHTML = '<tr class="empty-row"><td colspan="7">' + (users.length ? "No accounts match the current filters." : "No accounts found.") + '</td></tr>';
+        return;
+      }
+      body.innerHTML = list.map(function (u) {
+        var sitesTxt = userSitesText(u);
         return '<tr data-email="' + esc(u.email) + '">' +
           '<td>' + esc(u.email) + '</td>' +
           '<td>' + esc(u.name || "—") + '</td>' +
@@ -185,6 +318,26 @@
           '<td style="text-align:right;"><button class="tbl-btn u-edit">Edit</button></td></tr>';
       }).join("");
     }
+    ["#searchBox", "#fEmail", "#fName"].forEach(function (sel) { $(sel).addEventListener("input", renderRows); });
+    ["#fType", "#fRole", "#fSite", "#fStatus"].forEach(function (sel) { $(sel).addEventListener("change", renderRows); });
+    $("#clearFiltersBtn").addEventListener("click", function () {
+      $("#searchBox").value = "";
+      $("#fEmail").value = "";
+      $("#fName").value = "";
+      $("#fType").value = "";
+      $("#fRole").value = "";
+      $("#fSite").value = "";
+      $("#fStatus").value = "";
+      renderRows();
+    });
+    Array.prototype.forEach.call(document.querySelectorAll("thead tr.hdr-row th.sortable"), function (th) {
+      th.addEventListener("click", function () {
+        var key = th.getAttribute("data-sort");
+        if (sortKey === key) sortDir = sortDir === "asc" ? "desc" : "asc";
+        else { sortKey = key; sortDir = "asc"; }
+        renderRows();
+      });
+    });
     $("#userRows").addEventListener("click", function (e) { if (!e.target.closest(".u-edit")) return; var email = e.target.closest("tr").getAttribute("data-email"); openUserModal(users.filter(function (x) { return x.email === email; })[0]); });
     $("#addUserBtn").addEventListener("click", function () { openUserModal(null); });
 
@@ -284,7 +437,7 @@
     });
 
     function load() {
-      api("GET", "/api/accounts").then(function (j) { users = j.accounts || []; sites = j.sites || []; renderRows(); }).catch(handleErr);
+      api("GET", "/api/accounts").then(function (j) { users = j.accounts || []; sites = j.sites || []; populateSiteFilter(); renderRows(); }).catch(handleErr);
     }
     load();
   </script>
