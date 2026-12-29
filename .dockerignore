@@ -1,0 +1,7 @@
+.git
+.env
+Device Management.txt
+__pycache__
+*.pyc
+db_config.json
+docker-compose.yml
